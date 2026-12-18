@@ -1,0 +1,25 @@
+{
+  "context": "Water evaporates when it is heated and turns into water vapor. Condensation is the opposite process.",
+  "learning_outcomes": [{ "id": "LO_1", "text": "Explain evaporation" }],
+  "questions": [
+    {
+      "id": "Q1",
+      "question": {
+        "type": "MCQ",
+        "question": "What happens to water during evaporation?",
+        "choices": ["Liquid becomes vapor", "Vapor becomes liquid", "Water freezes", "Water condenses"],
+        "correct_answer": "Liquid becomes vapor",
+        "explanation": "Heating gives molecules enough energy to escape as vapor."
+      }
+    },
+    {
+      "id": "Q2",
+      "question": {
+        "type": "MCQ",
+        "question": "Which process is the opposite of evaporation?",
+        "choices": ["Melting", "Melting", "Freezing"],
+        "correct_answer": "Condensation"
+      }
+    }
+  ]
+}

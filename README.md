@@ -1,175 +1,195 @@
-# AI Evaluation Engine
+<div align="center">
 
-## Overview
-A FastAPI-based service for evaluating AI-generated educational questions using a hybrid approach:
+# 🎓 AI Question Evaluator
 
-- **LLM-based reasoning (Gemini)**
-- **Rule-based validation (pre-checks)**
-- **Deterministic scoring aggregation**
+**Hybrid rule-based + LLM-as-a-judge quality control for AI-generated educational questions.**
 
-The system evaluates question quality across multiple dimensions:
-- Context grounding
-- Answer correctness
-- Question clarity
-- Learning outcome alignment
-- MCQ structural validity
-- Difficulty estimation
+[![CI](https://github.com/WhisperVoidXAI/ai-question-evaluator/actions/workflows/ci.yml/badge.svg)](https://github.com/WhisperVoidXAI/ai-question-evaluator/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.110%2B-009688)
+![License](https://img.shields.io/badge/license-MIT-green)
+
+</div>
 
 ---
 
-## Core Idea
+## Why
 
-Each question is treated as an independent evaluation unit.
+LLMs can generate thousands of exam questions in minutes — but many of them have an answer that is
+not among the choices, duplicated options, facts that are not in the source material, or wording that
+misses the learning outcome. Reviewing them by hand does not scale.
 
-The system:
-1. Validates structure (MCQ rules, completeness)
-2. Builds an evaluation prompt
-3. Sends request to Gemini
-4. Parses strict JSON output
-5. Applies scoring aggregation
-6. Returns structured evaluation result
+This service scores every question on six dimensions and returns a clear decision:
+**`accepted`**, **`needs_review`** or **`rejected`**.
 
----
+## How it works
 
-## Tech Stack
+```
+             ┌─────────────────────┐   blocking issue   ┌──────────────┐
+question ──► │ 1. Rule-based checks │ ─────────────────► │   rejected   │  (no API call)
+             └─────────┬───────────┘                    └──────────────┘
+                       │ ok
+             ┌─────────▼───────────┐
+             │ 2. Gemini judge      │  JSON schema output, retries on 429/5xx
+             └─────────┬───────────┘
+                       │ 6 scores (0–5) + issues
+             ┌─────────▼───────────┐
+             │ 3. Weighted scoring  │  deterministic thresholds + critical rule
+             └─────────┬───────────┘
+                       ▼
+          accepted / needs_review / rejected
+```
 
-- FastAPI
-- Pydantic
-- Google Gemini (LLM-as-a-judge)
-- Tenacity (retry handling)
-- Python-dotenv
+1. **Rule-based pre-checks** (deterministic, free): empty question, fewer than two MCQ choices,
+   duplicated choices (case/whitespace-insensitive), correct answer missing or not among the choices,
+   invalid TRUE/FALSE answers, missing short answers.
+2. **LLM judge**: Gemini scores each dimension with a strict rubric. Output is forced into a JSON
+   schema and validated with Pydantic — no regex parsing of free text.
+3. **Deterministic aggregation**: a weighted average decides the status. A question whose answer is
+   wrong (`answer_correctness_score ≤ 2`) is **always rejected**, whatever its other scores.
 
----
+| Dimension | Weight |
+|---|---|
+| Answer correctness | 30% |
+| Context grounding | 20% |
+| Clarity | 15% |
+| Learning-outcome alignment | 15% |
+| Explanation correctness | 10% |
+| Difficulty calibration | 10% |
 
-## Run Locally
+Questions in a batch are evaluated **in parallel** (configurable), results keep the input order, and a
+failure on one question never fails the whole batch.
 
-### 1. Install dependencies
+## Quick start
+
 ```bash
+git clone https://github.com/WhisperVoidXAI/ai-question-evaluator.git
+cd ai-question-evaluator
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-2. Start server
+cp .env.example .env                                 # add your GEMINI_API_KEY
 uvicorn app.main:app --reload
-3. Open API docs
-http://127.0.0.1:8000/docs
-API Endpoint
-POST /dataset/evaluate
+```
 
-Evaluates a batch of questions against a shared context.
+Interactive docs: <http://127.0.0.1:8000/docs>
 
-Request Schema
+```bash
+curl -X POST http://127.0.0.1:8000/dataset/evaluate \
+     -H "Content-Type: application/json" \
+     -d @examples/request.json
+```
+
+### Docker
+
+```bash
+docker build -t question-evaluator .
+docker run -p 8000:8000 --env-file .env question-evaluator
+```
+
+## API
+
+### `POST /dataset/evaluate`
+
+Request — see [`examples/request.json`](examples/request.json):
+
+| Field | Type | Notes |
+|---|---|---|
+| `context` | string | Source material the questions must be grounded in |
+| `learning_outcomes` | `[{id, text}]` | Optional |
+| `questions` | `[{id, question}]` | 1 – `MAX_QUESTIONS` items |
+| `question.type` | `MCQ` · `TRUE_FALSE` · `SHORT_ANSWER` · `ESSAY` | |
+| `question.choices` / `correct_answer` / `explanation` | | Extra fields are allowed |
+
+Response:
+
+```json
 {
-  "context": "string",
-  "learning_outcomes": [
+  "total": 2,
+  "summary": { "accepted": 1, "needs_review": 0, "rejected": 1, "error": 0, "average_score": 4.8 },
+  "results": [
     {
-      "id": "LO_1",
-      "text": "Explain evaporation"
-    }
-  ],
-  "questions": [
+      "question_id": "Q1",
+      "evaluation": {
+        "status": "accepted",
+        "overall_score": 4.8,
+        "scores": {
+          "context_grounding_score": 5, "clarity_score": 5, "answer_correctness_score": 5,
+          "explanation_correctness_score": 4, "learning_outcome_alignment_score": 5,
+          "difficulty_score": 4, "issues": []
+        },
+        "issues": []
+      }
+    },
     {
-      "id": "Q1",
-      "question": {
-        "type": "MCQ",
-        "question": "What happens during evaporation?",
-        "choices": [
-          "Option A",
-          "Option B",
-          "Option C",
-          "Option D"
-        ],
-        "correct_answer": "Option A"
+      "question_id": "Q2",
+      "evaluation": {
+        "status": "rejected", "overall_score": 0.0, "scores": null,
+        "issues": ["MCQ choices contain duplicates.", "correct_answer is not one of the choices."]
       }
     }
   ]
 }
-Response Schema
+```
 
-Each question returns an evaluation object:
+| Status | Meaning |
+|---|---|
+| `accepted` | Ready to use |
+| `needs_review` | Usable after a human check |
+| `rejected` | Structural problem, wrong answer, or low score |
+| `error` | The LLM failed for this question only — safe to retry |
 
-{
-  "question_id": "Q1",
-  "evaluation": {
-    "context_grounding_score": 0,
-    "clarity_score": 0,
-    "answer_correctness_score": 0,
-    "explanation_correctness_score": 0,
-    "learning_outcome_alignment_score": 0,
-    "difficulty_score": 0,
-    "overall_score": 0,
-    "status": "accepted | rejected | needs_review",
-    "issues": [
-      "string"
-    ]
-  }
-}
-Status Definitions
-Status	Meaning
-accepted	Question is valid and usable
-needs_review	Partially valid, requires human review
-rejected	Invalid or low-quality question
-Validation Rules
-MCQ Requirements
-Must include question, choices, and correct_answer
-Choices should be meaningful and non-duplicated
-Correct answer must exist in choices
-Structural Rules
-Questions must align with provided context
-Must match at least one learning outcome
-Constraints
-Each request processes questions sequentially
-Each question triggers one LLM call (Gemini)
-Recommended max batch size: 50 questions
-Large batches may increase latency
-Error Handling
+### `GET /health`
 
-The system is designed to be resilient:
+Returns `status`, `version` and whether the judge is configured.
 
-If a single question fails → it returns an error object for that question only
-Dataset processing continues even if individual evaluations fail
-Invalid Gemini responses are safely handled
-Design Notes
-LLM is used for reasoning, not deterministic scoring
-Final score is aggregated from multiple dimensions
-Prompt is strictly enforced to return JSON only
-System prioritizes consistency over creativity
-Example Curl
-curl -X POST "http://127.0.0.1:8000/dataset/evaluate" \
--H "Content-Type: application/json" \
--d '{
-  "context": "Water evaporates when heated and turns into vapor.",
-  "learning_outcomes": [
-    {
-      "id": "LO_1",
-      "text": "Explain evaporation"
-    }
-  ],
-  "questions": [
-    {
-      "id": "Q1",
-      "question": {
-        "type": "MCQ",
-        "question": "What happens during evaporation?",
-        "choices": [
-          "Liquid becomes vapor",
-          "Vapor becomes liquid",
-          "Water freezes",
-          "Water condenses"
-        ],
-        "correct_answer": "Liquid becomes vapor"
-      }
-    }
-  ]
-}'
-Limitations
-Requires valid Gemini API key
-Latency depends on LLM response time
-Not optimized for real-time high-throughput workloads
-Evaluation is probabilistic (LLM-based), not fully deterministic
-Future Improvements (Optional)
-Add caching layer for repeated questions
-Add batch parallel processing
-Add admin dashboard for evaluation analytics
-Add dataset-level scoring aggregation
-Add test suite (pytest)
-License
+## Configuration
 
-Internal prototype / evaluation system (not production licensed unless specified).
+| Variable | Default | Description |
+|---|---|---|
+| `GEMINI_API_KEY` | — | Required for evaluation (`/health` works without it) |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Judge model |
+| `MAX_QUESTIONS` | `50` | Max questions per request |
+| `MAX_CONCURRENCY` | `5` | Parallel LLM calls per request |
+| `ACCEPT_THRESHOLD` | `4.0` | Minimum score for `accepted` |
+| `REVIEW_THRESHOLD` | `2.5` | Minimum score for `needs_review` |
+
+## Project structure
+
+```
+app/
+├── main.py             # app factory, request-ID + timing middleware, error handler
+├── schemas.py          # Pydantic request/response models
+├── core/config.py      # settings from environment
+├── api/routes.py       # /health, /dataset/evaluate
+└── services/
+    ├── validation.py   # deterministic structural checks
+    ├── prompt.py       # rubric prompt
+    ├── llm.py          # Gemini judge (JSON schema, retries)
+    └── evaluator.py    # pipeline, weighted scoring, parallel batches
+tests/                  # pytest suite (fake judge, no network)
+examples/request.json
+```
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+pytest
+```
+
+## License
+
+[MIT](LICENSE)
+
+---
+
+<div dir="rtl">
+
+### نبذة بالعربية
+
+خدمة API تقيّم جودة الأسئلة التعليمية المولّدة بالذكاء الاصطناعي. تبدأ بفحوصات هيكلية ثابتة (مثل تكرار
+الخيارات أو أن الإجابة الصحيحة ليست ضمن الخيارات)، ثم يقيّم Gemini السؤال على ستة أبعاد، ثم يُحسب
+قرار نهائي (مقبول / يحتاج مراجعة / مرفوض) بأوزان ثابتة. تتم معالجة الأسئلة بالتوازي مع اختبارات آلية كاملة.
+
+</div>
